@@ -50,6 +50,22 @@ _PROPFIND_BODY = (
 _MAX_GET_BYTES = 5 * 1024 * 1024
 
 
+def _clean_etag(raw: str | None) -> str | None:
+    """Normalize an ETag for comparisons and If-Match headers.
+
+    Nextcloud appends "-gzip" to ETags served with gzip content encoding
+    (observed on GET responses), while PROPFIND/PUT report the bare ETag.
+    Sending the suffixed form back in If-Match would 412 against the bare one,
+    so strip quotes and the suffix everywhere we read or write an ETag.
+    """
+    if not raw:
+        return None
+    etag = raw.strip().strip('"')
+    if etag.endswith("-gzip"):
+        etag = etag[: -len("-gzip")]
+    return etag or None
+
+
 def _validate_path(path: str) -> str:
     """Normalize a server-relative path and reject anything escaping the tree.
 
@@ -112,7 +128,7 @@ def _parse_propfind(xml_text: str, base: str, requested: str) -> list[dict[str, 
         size_el = prop.find(f"{{{_DAV}}}getcontentlength")
         modified_el = prop.find(f"{{{_DAV}}}getlastmodified")
         mime_el = prop.find(f"{{{_DAV}}}getcontenttype")
-        etag = etag_el.text.strip().strip('"') if etag_el is not None and etag_el.text else None
+        etag = _clean_etag(etag_el.text) if etag_el is not None else None
         try:
             size = int(size_el.text) if size_el is not None and size_el.text else 0
         except ValueError:
@@ -231,7 +247,7 @@ class WebDavService:
         result: dict[str, Any] = {
             "path": rel,
             "size": len(raw),
-            "etag": response.headers.get("etag", "").strip('"') or None,
+            "etag": _clean_etag(response.headers.get("etag")),
             "modified": response.headers.get("last-modified"),
             "mime_type": response.headers.get("content-type"),
         }
@@ -257,13 +273,13 @@ class WebDavService:
             raise InvalidPathError("put_file needs a file path, not the root folder.")
         headers = {"Content-Type": "text/plain; charset=utf-8"}
         if if_match:
-            headers["If-Match"] = f'"{if_match.strip(chr(34))}"'
+            headers["If-Match"] = f'"{_clean_etag(if_match)}"'
         body = content.encode("utf-8")
         response = await self._request("PUT", rel, content=body, headers=headers)
         return {
             "path": rel,
             "size": len(body),
-            "etag": response.headers.get("etag", "").strip('"') or None,
+            "etag": _clean_etag(response.headers.get("etag")),
         }
 
     async def create_folder(self, path: str) -> dict[str, str]:
@@ -289,5 +305,5 @@ class WebDavService:
         return {
             "source": src,
             "destination": dst,
-            "etag": response.headers.get("etag", "").strip('"') or None,
+            "etag": _clean_etag(response.headers.get("etag")),
         }

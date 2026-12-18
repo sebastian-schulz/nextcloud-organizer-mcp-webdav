@@ -229,3 +229,21 @@ def test_401_auth_failed() -> None:
     svc = _service(lambda request: httpx.Response(401))
     with pytest.raises(AuthenticationFailedError):
         _run(svc.list_files(""))
+
+
+def test_etag_gzip_suffix_is_stripped() -> None:
+    """Nextcloud appends -gzip to ETags on gzip-encoded GETs; If-Match must
+    compare against the bare ETag or every locked write would 412."""
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.method == "GET":
+            return httpx.Response(200, content=b"hi", headers={"ETag": '"abc-gzip"'})
+        return httpx.Response(204, headers={"ETag": '"def"'})
+
+    svc = _service(handler)
+    assert _run(svc.get_file("a.md"))["etag"] == "abc"
+    result = _run(svc.put_file("a.md", "x", if_match='"abc-gzip"'))
+    assert seen[1].headers["If-Match"] == '"abc"'
+    assert result["etag"] == "def"
