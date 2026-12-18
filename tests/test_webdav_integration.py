@@ -143,6 +143,9 @@ def test_webdav_create_folder_conflict_and_missing_file() -> None:
                 await svc.create_folder(TEST_ROOT)
             with pytest.raises(FileNotFoundError):
                 await svc.get_file(f"{TEST_ROOT}/gibt-es-nicht.md")
+            # a folder is not a file: PROPFIND probe rejects it before any GET
+            with pytest.raises(InvalidPathError, match="is a folder"):
+                await svc.get_file(TEST_ROOT)
         finally:
             await _cleanup(svc)
 

@@ -44,6 +44,13 @@ _PROPFIND_BODY = (
     "</d:propfind>"
 )
 
+_PROPFIND_TYPE_BODY = (
+    '<?xml version="1.0" encoding="utf-8"?>'
+    '<d:propfind xmlns:d="DAV:">'
+    "<d:prop><d:resourcetype/></d:prop>"
+    "</d:propfind>"
+)
+
 #: Cap on a single get_file response body; larger files must be fetched in
 #: chunks by a future tool - returning hundreds of MB through an MCP tool
 #: result would blow up client context windows.
@@ -232,11 +239,31 @@ class WebDavService:
         )
         return _parse_propfind(response.text, self._base, rel)
 
+    async def _is_folder(self, rel: str) -> bool:
+        """PROPFIND Depth 0 and check resourcetype - a GET on a collection
+        returns 200 with an HTML listing, which get_file must not hand out
+        as file content."""
+        response = await self._request(
+            "PROPFIND",
+            rel,
+            content=_PROPFIND_TYPE_BODY.encode("utf-8"),
+            headers={"Depth": "0", "Content-Type": "application/xml; charset=utf-8"},
+        )
+        root = etree.fromstring(response.content)
+        resourcetype = root.find(
+            f"{{{_DAV}}}response/{{{_DAV}}}propstat/{{{_DAV}}}prop/{{{_DAV}}}resourcetype"
+        )
+        return resourcetype is not None and resourcetype.find(f"{{{_DAV}}}collection") is not None
+
     async def get_file(self, path: str) -> dict[str, Any]:
         """GET a file; text content is returned as UTF-8, binary as base64."""
         rel = _validate_path(path)
         if not rel:
             raise InvalidPathError("get_file needs a file path, not the root folder.")
+        if await self._is_folder(rel):
+            raise InvalidPathError(
+                f"'{rel}' is a folder - use list_files on it, or get_file on a file inside it."
+            )
         response = await self._request("GET", rel)
         raw = response.content
         if len(raw) > _MAX_GET_BYTES:

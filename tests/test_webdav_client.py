@@ -120,16 +120,41 @@ def test_path_validation_rejects_dotdot() -> None:
         _run(svc.get_file("/"))
 
 
+_PROPFIND_FILE_XML = (
+    '<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response>'
+    "<d:href>/remote.php/dav/files/u/x</d:href>"
+    "<d:propstat><d:prop><d:resourcetype/></d:prop></d:propstat>"
+    "</d:response></d:multistatus>"
+)
+_PROPFIND_FOLDER_XML = (
+    '<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response>'
+    "<d:href>/remote.php/dav/files/u/x</d:href>"
+    "<d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat>"
+    "</d:response></d:multistatus>"
+)
+
+
+def _get_handler(request: httpx.Request) -> httpx.Response:
+    """PROPFIND (type probe) says 'file', then the GET answers."""
+    if request.method == "PROPFIND":
+        return httpx.Response(207, text=_PROPFIND_FILE_XML)
+    return httpx.Response(
+        200,
+        content=b"# Hallo\n",
+        headers={
+            "ETag": '"ccc"',
+            "Last-Modified": "Tue, 02 Dec 2026 11:00:00 GMT",
+            "Content-Type": "text/markdown",
+        },
+    )
+
+
 def test_get_file_text() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.method == "GET"
-        assert request.url.path == "/remote.php/dav/files/u/Dokumente/notiz.md"
-        return httpx.Response(
-            200,
-            content=b"# Hallo\n",
-            headers={"ETag": '"ccc"', "Last-Modified": "Tue, 02 Dec 2026 11:00:00 GMT",
-                     "Content-Type": "text/markdown"},
-        )
+        assert request.method in ("PROPFIND", "GET")
+        if request.method == "GET":
+            assert request.url.path == "/remote.php/dav/files/u/Dokumente/notiz.md"
+        return _get_handler(request)
 
     result = _run(_service(handler).get_file("Dokumente/notiz.md"))
     assert result["encoding"] == "utf-8"
@@ -141,6 +166,8 @@ def test_get_file_text() -> None:
 
 def test_get_file_binary_is_base64() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "PROPFIND":
+            return httpx.Response(207, text=_PROPFIND_FILE_XML)
         return httpx.Response(200, content=b"\xff\xd8\xff", headers={"Content-Type": "image/jpeg"})
 
     result = _run(_service(handler).get_file("Photos/bild.jpg"))
@@ -152,6 +179,24 @@ def test_get_file_404() -> None:
     svc = _service(lambda request: httpx.Response(404))
     with pytest.raises(FileNotFoundError):
         _run(svc.get_file("fehlt.md"))
+
+
+def test_get_file_on_folder_is_rejected() -> None:
+    """A GET on a collection returns 200 + HTML listing on Nextcloud; get_file
+    must reject folders via a PROPFIND probe instead of handing that out."""
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.method)
+        if request.method == "PROPFIND":
+            assert request.headers["Depth"] == "0"
+            return httpx.Response(207, text=_PROPFIND_FOLDER_XML)
+        return httpx.Response(200, text="<html>listing</html>")
+
+    svc = _service(handler)
+    with pytest.raises(InvalidPathError, match="is a folder"):
+        _run(svc.get_file("Dokumente"))
+    assert seen == ["PROPFIND"]  # GET must never be sent
 
 
 def test_put_file_sends_if_match() -> None:
@@ -238,6 +283,8 @@ def test_etag_gzip_suffix_is_stripped() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
+        if request.method == "PROPFIND":
+            return httpx.Response(207, text=_PROPFIND_FILE_XML)
         if request.method == "GET":
             return httpx.Response(200, content=b"hi", headers={"ETag": '"abc-gzip"'})
         return httpx.Response(204, headers={"ETag": '"def"'})
@@ -245,5 +292,6 @@ def test_etag_gzip_suffix_is_stripped() -> None:
     svc = _service(handler)
     assert _run(svc.get_file("a.md"))["etag"] == "abc"
     result = _run(svc.put_file("a.md", "x", if_match='"abc-gzip"'))
-    assert seen[1].headers["If-Match"] == '"abc"'
+    assert [m for m in (r.method for r in seen)] == ["PROPFIND", "GET", "PUT"]
+    assert seen[-1].headers["If-Match"] == '"abc"'
     assert result["etag"] == "def"
