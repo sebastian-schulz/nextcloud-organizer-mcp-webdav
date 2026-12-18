@@ -1851,6 +1851,70 @@ the parser's detail message.
 
 ---
 
+## Files (WebDAV)
+
+Nextcloud's file tree (`remote.php/dav/files/<user>/`), over plain WebDAV —
+this is also how Collectives are reached (they are ordinary Markdown files
+under `.Kollektive/…`). Five operations only; there is deliberately **no
+`delete_file`** (delete via the web UI or a full WebDAV client, which moves
+things to the trash bin).
+
+Paths are server-relative to the user's files root: `""` or `"/"` is the
+root, `"Dokumente/notiz.md"` a file. `..` segments are rejected.
+
+### `list_files(path="", depth=1)`
+
+PROPFIND a folder. `depth=1` (default) lists its direct children; `depth=0`
+describes the entry itself (works for a single file too).
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `path` | string | no | Folder path, e.g. `".Kollektive/Familie Dr. Schulz/IT"` |
+| `depth` | integer | no | `0` or `1` |
+
+```json
+[{"path": "Dokumente/neu", "name": "neu", "is_folder": true, "size": null, "modified": "Mon, 01 Dec 2026 10:00:00 GMT", "etag": "bbb", "mime_type": null}, {"path": "Dokumente/notiz.md", "name": "notiz.md", "is_folder": false, "size": 42, "modified": "Tue, 02 Dec 2026 11:00:00 GMT", "etag": "ccc", "mime_type": "text/markdown"}]
+```
+
+Folders sort before files, then by name.
+
+### `get_file(path)`
+
+GET a file. Text comes back as UTF-8; binary files as base64
+(`"encoding": "base64"`). Files over 5 MB are refused.
+
+```json
+{"path": "Dokumente/notiz.md", "size": 8, "etag": "ccc", "modified": "Tue, 02 Dec 2026 11:00:00 GMT", "mime_type": "text/markdown", "encoding": "utf-8", "content": "# Hallo\n"}
+```
+
+### `put_file(path, content, if_match=None)`
+
+PUT (create or overwrite) a UTF-8 text file; `content` replaces the whole
+file. Pass `if_match` = the ETag from a previous `list_files`/`get_file` of
+the same path for optimistic locking: if the file changed since, Nextcloud
+answers 412 and nothing is written.
+
+```json
+{"path": "Dokumente/notiz.md", "size": 3, "etag": "ddd"}
+```
+
+### `create_folder(path)`
+
+MKCOL a folder. Fails with "already exists" if one is there.
+
+```json
+{"path": "Dokumente/neu"}
+```
+
+### `move_file(source, destination)`
+
+MOVE (rename/move) a file or folder. Refuses to overwrite an existing
+destination (412, nothing is moved).
+
+```json
+{"source": "a.md", "destination": "Dokumente/b.md", "etag": "eee"}
+```
+
 ## Errors
 
 All failures come back as short, single-line MCP tool errors, for example:

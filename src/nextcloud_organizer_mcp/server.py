@@ -24,6 +24,7 @@ from .config import Settings, is_local_hostname
 from .errors import TaskMcpError
 from .notes_client import NotesService
 from .personal_auth import PersonalAuthProvider
+from .webdav_client import WebDavService
 
 logger = logging.getLogger(__name__)
 
@@ -230,15 +231,28 @@ async def _call_notes(coro: Any) -> Any:
         raise ToolError("An unexpected internal error occurred.") from exc
 
 
+async def _call_webdav(coro: Any) -> Any:
+    """Await a WebDavService coroutine call, translating errors like `_call_notes`."""
+    try:
+        return await coro
+    except TaskMcpError as exc:
+        raise ToolError(str(exc)) from exc
+    except Exception as exc:  # pragma: no cover - safety net for unforeseen failures
+        logger.exception("Unexpected error in WebDAV call")
+        raise ToolError("An unexpected internal error occurred.") from exc
+
+
 def build_server(
     settings: Settings,
     service: CalDavService | None = None,
     notes_service: NotesService | None = None,
+    webdav_service: WebDavService | None = None,
 ) -> FastMCP:
     """Construct the FastMCP server with OAuth 2.1 auth and all task tools registered.
 
-    `service`/`notes_service` can be injected for testing; default to a real
-    CalDavService/NotesService built from `settings`.
+    `service`/`notes_service`/`webdav_service` can be injected for testing;
+    default to a real CalDavService/NotesService/WebDavService built from
+    `settings`.
     """
     mapping.set_default_timezone(settings.default_timezone)
     allowed_redirect_domains = settings.oauth_allowed_redirect_domains
@@ -292,6 +306,13 @@ def build_server(
         password=settings.caldav_password,
         # Shared with CalDAV's timeout - both are just "how long to wait for
         # a Nextcloud HTTP request", not worth a second env var for.
+        timeout=settings.caldav_timeout_seconds,
+    )
+    webdav_svc = webdav_service or WebDavService(
+        base_url=settings.files_dav_url,
+        username=settings.caldav_username,
+        password=settings.caldav_password,
+        # Same shared timeout as the other two Nextcloud HTTP clients.
         timeout=settings.caldav_timeout_seconds,
     )
 
@@ -2193,6 +2214,86 @@ def build_server(
         """
         await _call_notes(notes_svc.delete_note(note_id))
         return {"id": note_id}
+
+    @tool(annotations=_READ_ONLY)
+    async def list_files(path: str = "", depth: int = 1) -> list[dict[str, Any]]:
+        """List files and folders in a Nextcloud folder over WebDAV.
+
+        Args:
+            path: Server-relative path ("" or "/" for the files root), e.g.
+                ".Kollektive/Familie Dr. Schulz/IT" for a Collectives folder.
+                A leading slash is fine and stripped.
+            depth: 1 (default) lists the folder's direct children; 0 describes
+                the entry itself and also works for a single file.
+
+        Returns:
+            A list of entry dicts with keys: path (server-relative), name,
+            is_folder, size (bytes; None for folders), modified (HTTP-date),
+            etag, mime_type. Sorted folders first, then by name.
+        """
+        return await _call_webdav(webdav_svc.list_files(path, depth=depth))
+
+    @tool(annotations=_READ_ONLY)
+    async def get_file(path: str) -> dict[str, Any]:
+        """Read a file from Nextcloud over WebDAV.
+
+        Args:
+            path: Server-relative file path, e.g. "Documents/notiz.md".
+
+        Returns:
+            A dict with keys: path, size (bytes), etag, modified, mime_type,
+            encoding ("utf-8" or "base64") and content. Text files come back
+            as plain UTF-8 text; binary files as base64. Files over 5 MB are
+            refused - fetch those with a WebDAV client.
+        """
+        return await _call_webdav(webdav_svc.get_file(path))
+
+    @tool(annotations=_MODIFY)
+    async def put_file(path: str, content: str, if_match: str | None = None) -> dict[str, Any]:
+        """Create or overwrite a text file in Nextcloud over WebDAV (PUT).
+
+        Args:
+            path: Server-relative file path, e.g. "Documents/notiz.md".
+            content: Full new file content (UTF-8 text) - this REPLACES the
+                existing content.
+            if_match: Optional ETag from a previous list_files/get_file of
+                this path. When given, the write only happens if the file is
+                still at that ETag (optimistic locking); otherwise Nextcloud
+                answers 412 and nothing is written.
+
+        Returns:
+            A dict with keys: path, size (bytes written), etag (the new ETag).
+        """
+        return await _call_webdav(webdav_svc.put_file(path, content, if_match=if_match))
+
+    @tool(annotations=_ADD)
+    async def create_folder(path: str) -> dict[str, str]:
+        """Create a folder in Nextcloud over WebDAV (MKCOL).
+
+        Args:
+            path: Server-relative folder path, e.g. "Documents/neu".
+
+        Returns:
+            {"path": the created folder path}. Fails if a folder already
+            exists there.
+        """
+        return await _call_webdav(webdav_svc.create_folder(path))
+
+    @tool(annotations=_MODIFY)
+    async def move_file(source: str, destination: str) -> dict[str, Any]:
+        """Rename or move a file/folder in Nextcloud over WebDAV (MOVE).
+
+        Refuses to overwrite: if the destination already exists, Nextcloud
+        answers 412 and nothing is moved.
+
+        Args:
+            source: Server-relative path of the file/folder to move.
+            destination: Server-relative target path.
+
+        Returns:
+            A dict with keys: source, destination, etag.
+        """
+        return await _call_webdav(webdav_svc.move_file(source, destination))
 
     return mcp
 

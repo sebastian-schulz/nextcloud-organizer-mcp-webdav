@@ -60,6 +60,17 @@ class Settings:
     # expires_at=None (never expire); see personal_auth.py LOCAL PATCH 4.
     oauth_refresh_token_expiry_seconds: int = 180 * 24 * 60 * 60
     default_timezone: str = "Europe/Berlin"
+    # WebDAV files root (remote.php/dav/files/<user>/). When None,
+    # files_dav_url derives it from notes_base_url + caldav_username; set
+    # NEXTCLOUD_WEBDAV_URL only for a non-standard DAV endpoint.
+    webdav_url: str | None = None
+
+    @property
+    def files_dav_url(self) -> str:
+        """Effective files WebDAV root URL (always with a trailing slash)."""
+        if self.webdav_url:
+            return self.webdav_url.rstrip("/") + "/"
+        return f"{self.notes_base_url.rstrip('/')}/remote.php/dav/files/{self.caldav_username}/"
 
     def __post_init__(self) -> None:
         # Validated here rather than where a datetime is first parsed: an
@@ -216,14 +227,17 @@ class Settings:
                 "for a subdirectory install)."
             )
 
+        username = require("NEXTCLOUD_USERNAME")
         caldav_url_raw = os.environ.get("NEXTCLOUD_CALDAV_URL", "").strip()
         caldav_url = (
             caldav_url_raw if caldav_url_raw else f"{notes_base_url.rstrip('/')}/remote.php/dav/"
         )
+        # Optional override; the derived default lives in files_dav_url.
+        webdav_url_raw = os.environ.get("NEXTCLOUD_WEBDAV_URL", "").strip()
 
         return cls(
             caldav_url=caldav_url,
-            caldav_username=require("NEXTCLOUD_USERNAME"),
+            caldav_username=username,
             caldav_password=require("NEXTCLOUD_APP_PASSWORD"),
             notes_base_url=notes_base_url,
             public_base_url=require("PUBLIC_BASE_URL"),
@@ -237,6 +251,7 @@ class Settings:
             allow_insecure_http=allow_insecure_http,
             caldav_timeout_seconds=caldav_timeout_seconds,
             default_timezone=default_timezone,
+            webdav_url=webdav_url_raw or None,
         )
 
 

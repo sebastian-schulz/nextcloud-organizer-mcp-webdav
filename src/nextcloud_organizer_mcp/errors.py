@@ -89,6 +89,23 @@ class InvalidIcsDataError(TaskMcpError):
     containing at least one VEVENT or VTODO."""
 
 
+class FileNotFoundError(TaskMcpError):
+    """Raised when the requested WebDAV path does not exist (404)."""
+
+
+class FileAlreadyExistsError(TaskMcpError):
+    """Raised when creating a folder that already exists (405 on MKCOL)."""
+
+
+class FileConflictError(TaskMcpError):
+    """Raised on a 412 Precondition Failed - an If-Match/ETag precondition on
+    put_file did not match, or a move_file destination already exists."""
+
+
+class InvalidPathError(TaskMcpError):
+    """Raised when a WebDAV path is malformed (e.g. contains '..' segments)."""
+
+
 class NoteNotFoundError(TaskMcpError):
     """Raised when the requested note id does not exist."""
 
