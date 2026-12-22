@@ -64,6 +64,11 @@ class Settings:
     # files_dav_url derives it from notes_base_url + caldav_username; set
     # NEXTCLOUD_WEBDAV_URL only for a non-standard DAV endpoint.
     webdav_url: str | None = None
+    # CardDAV addressbook home (remote.php/dav/addressbooks/users/<user>/).
+    # When None, the contacts module discovers it per PROPFIND
+    # addressbook-home-set on the principal; set NEXTCLOUD_CARDDAV_URL only
+    # for a non-standard layout.
+    carddav_url: str | None = None
 
     @property
     def files_dav_url(self) -> str:
@@ -71,6 +76,13 @@ class Settings:
         if self.webdav_url:
             return self.webdav_url.rstrip("/") + "/"
         return f"{self.notes_base_url.rstrip('/')}/remote.php/dav/files/{self.caldav_username}/"
+
+    @property
+    def carddav_home_url(self) -> str | None:
+        """Explicit CardDAV addressbook home override, if configured."""
+        if self.carddav_url:
+            return self.carddav_url.rstrip("/") + "/"
+        return None
 
     def __post_init__(self) -> None:
         # Validated here rather than where a datetime is first parsed: an
@@ -234,6 +246,8 @@ class Settings:
         )
         # Optional override; the derived default lives in files_dav_url.
         webdav_url_raw = os.environ.get("NEXTCLOUD_WEBDAV_URL", "").strip()
+        # Optional override; the default is discovered via the principal.
+        carddav_url_raw = os.environ.get("NEXTCLOUD_CARDDAV_URL", "").strip()
 
         return cls(
             caldav_url=caldav_url,
@@ -252,6 +266,7 @@ class Settings:
             caldav_timeout_seconds=caldav_timeout_seconds,
             default_timezone=default_timezone,
             webdav_url=webdav_url_raw or None,
+            carddav_url=carddav_url_raw or None,
         )
 
 

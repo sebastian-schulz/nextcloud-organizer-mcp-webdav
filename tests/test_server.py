@@ -106,6 +106,13 @@ def test_all_tools_registered(tools):
         "put_file",
         "create_folder",
         "move_file",
+        "list_address_books",
+        "list_contacts",
+        "get_contact",
+        "search_contacts",
+        "create_contact",
+        "update_contact",
+        "delete_contact",
     }
 
 
@@ -2005,6 +2012,10 @@ READ_ONLY_TOOLS = {
     "search_notes",
     "list_files",
     "get_file",
+    "list_address_books",
+    "list_contacts",
+    "get_contact",
+    "search_contacts",
 }
 
 #: Tools that modify Nextcloud state in a way that is not trivially undone.
@@ -2034,6 +2045,8 @@ DESTRUCTIVE_TOOLS = {
     "delete_note",
     "put_file",
     "move_file",
+    "update_contact",
+    "delete_contact",
 }
 
 

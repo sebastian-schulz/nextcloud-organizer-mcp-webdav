@@ -20,6 +20,7 @@ from mcp.types import ToolAnnotations
 
 from . import event_mapping, mapping, notes_mapping
 from .caldav_client import CalDavService
+from .carddav_client import CardDavService
 from .config import Settings, is_local_hostname
 from .errors import TaskMcpError
 from .notes_client import NotesService
@@ -232,13 +233,13 @@ async def _call_notes(coro: Any) -> Any:
 
 
 async def _call_webdav(coro: Any) -> Any:
-    """Await a WebDavService coroutine call, translating errors like `_call_notes`."""
+    """Await a DAV service coroutine call, translating errors like `_call_notes`."""
     try:
         return await coro
     except TaskMcpError as exc:
         raise ToolError(str(exc)) from exc
     except Exception as exc:  # pragma: no cover - safety net for unforeseen failures
-        logger.exception("Unexpected error in WebDAV call")
+        logger.exception("Unexpected error in DAV call")
         raise ToolError("An unexpected internal error occurred.") from exc
 
 
@@ -247,12 +248,13 @@ def build_server(
     service: CalDavService | None = None,
     notes_service: NotesService | None = None,
     webdav_service: WebDavService | None = None,
+    carddav_service: CardDavService | None = None,
 ) -> FastMCP:
     """Construct the FastMCP server with OAuth 2.1 auth and all task tools registered.
 
-    `service`/`notes_service`/`webdav_service` can be injected for testing;
-    default to a real CalDavService/NotesService/WebDavService built from
-    `settings`.
+    `service`/`notes_service`/`webdav_service`/`carddav_service` can be
+    injected for testing; default to real CalDavService/NotesService/
+    WebDavService/CardDavService built from `settings`.
     """
     mapping.set_default_timezone(settings.default_timezone)
     allowed_redirect_domains = settings.oauth_allowed_redirect_domains
@@ -314,6 +316,16 @@ def build_server(
         password=settings.caldav_password,
         # Same shared timeout as the other two Nextcloud HTTP clients.
         timeout=settings.caldav_timeout_seconds,
+    )
+    carddav_svc = carddav_service or CardDavService(
+        dav_root=settings.caldav_url,
+        username=settings.caldav_username,
+        password=settings.caldav_password,
+        # Same shared timeout as the other Nextcloud HTTP clients. The
+        # addressbook home is discovered per principal PROPFIND unless
+        # NEXTCLOUD_CARDDAV_URL overrides it.
+        timeout=settings.caldav_timeout_seconds,
+        addressbook_home=settings.carddav_home_url,
     )
 
     @tool(annotations=_READ_ONLY)
@@ -2294,6 +2306,149 @@ def build_server(
             A dict with keys: source, destination, etag.
         """
         return await _call_webdav(webdav_svc.move_file(source, destination))
+
+    @tool(annotations=_READ_ONLY)
+    async def list_address_books() -> list[dict[str, Any]]:
+        """List all CardDAV address books of the Nextcloud account.
+
+        Returns:
+            A list of dicts with keys: id (use this in the other contact
+            tools, e.g. "contacts"), displayname, description, generated
+            (true for system/app-generated books like "Zuletzt kontaktiert"),
+            sync_token, url.
+        """
+        return await _call_webdav(carddav_svc.list_address_books())
+
+    @tool(annotations=_READ_ONLY)
+    async def list_contacts(
+        address_book: str, limit: int = 50, offset: int = 0
+    ) -> dict[str, Any]:
+        """List contacts of one address book (REPORT addressbook-query + GET per contact).
+
+        Args:
+            address_book: Address book id from list_address_books, e.g. "contacts".
+            limit: Page size (1-200, default 50).
+            offset: Page offset into the full list (default 0).
+
+        Returns:
+            A dict with keys: address_book, total, offset, limit, contacts.
+            Each contact has: uid, fn, etag, href, emails, tels, org, is_group.
+        """
+        return await _call_webdav(
+            carddav_svc.list_contacts(address_book, limit=limit, offset=offset)
+        )
+
+    @tool(annotations=_READ_ONLY)
+    async def get_contact(address_book: str, uid: str) -> dict[str, Any]:
+        """Get one full contact by UID, including the raw vCard.
+
+        Args:
+            address_book: Address book id from list_address_books.
+            uid: The contact's UID (from list_contacts/search_contacts).
+
+        Returns:
+            A dict with keys: address_book, uid, fn, etag, href, is_group,
+            raw_vcard (the stored vCard text, CRLF line endings), fields
+            (all properties parsed: {lower-name: [values]}; structured N/ADR/ORG
+            and multi-value CATEGORIES/NICKNAME as component lists) and, when
+            present, property_params ({name: [{PARAM: [values]}]}).
+        """
+        return await _call_webdav(carddav_svc.get_contact(address_book, uid))
+
+    @tool(annotations=_READ_ONLY)
+    async def search_contacts(
+        query: str, address_book: str | None = None, limit: int = 50
+    ) -> dict[str, Any]:
+        """Search contacts server-side (case-insensitive "contains" over FN, N,
+        NICKNAME, EMAIL, TEL, ORG, NOTE).
+
+        Args:
+            query: Search text, e.g. "Schulz".
+            address_book: Optional address book id to restrict the search to;
+                by default all non-generated address books are searched.
+            limit: Maximum number of matches (1-200, default 50).
+
+        Returns:
+            A dict with keys: query, count, matches. Each match has:
+            address_book, uid, fn, etag, href, emails, tels, org, is_group.
+        """
+        return await _call_webdav(
+            carddav_svc.search_contacts(query, address_book=address_book, limit=limit)
+        )
+
+    @tool(annotations=_CREATE)
+    async def create_contact(
+        address_book: str,
+        fields: dict[str, Any] | None = None,
+        raw_vcard: str | None = None,
+    ) -> dict[str, Any]:
+        """Create a new contact in an address book (PUT with If-None-Match: *).
+
+        Exactly one of `fields` or `raw_vcard` must be given. With `fields`,
+        the UID is generated (uuid4), VERSION:3.0 is written and at least
+        "fn" is required. Known field keys: fn, n (5 components), nickname,
+        emails (["a@b.c"] or [{"value": ..., "type": ["work"]}]), tels, org,
+        title, urls, adr (7-component lists), categories, note, bday, rev, and
+        any "x-*" property. With `raw_vcard`, the full vCard text is stored
+        (UID/VERSION are added when missing; FN or N required).
+
+        Args:
+            address_book: Address book id from list_address_books.
+            fields: Field dict as described above (or None).
+            raw_vcard: Complete vCard text (or None).
+
+        Returns:
+            A dict with keys: address_book, uid, href, etag (the new ETag).
+        """
+        return await _call_webdav(
+            carddav_svc.create_contact(address_book, fields=fields, raw_vcard=raw_vcard)
+        )
+
+    @tool(annotations=_MODIFY)
+    async def update_contact(
+        address_book: str, uid: str, fields: dict[str, Any], etag: str
+    ) -> dict[str, Any]:
+        """Update fields of an existing contact (read-modify-write with If-Match).
+
+        Only the properties named in `fields` are changed - every other
+        property of the stored vCard (including unknown X- properties and
+        PHOTO) is preserved byte-identically. A field set to null or []
+        removes that property set. The UID cannot be changed. REV is bumped
+        automatically unless given. Group cards (KIND:group) are read-only.
+
+        Args:
+            address_book: Address book id from list_address_books.
+            uid: The contact's UID.
+            fields: Dict of fields to set (same keys as create_contact).
+            etag: The contact's CURRENT ETag from get_contact/list_contacts -
+                mandatory for optimistic locking; on mismatch Nextcloud answers
+                412 and nothing is written.
+
+        Returns:
+            A dict with keys: address_book, uid, href, etag (the new ETag),
+            changed_fields.
+        """
+        return await _call_webdav(
+            carddav_svc.update_contact(address_book, uid, fields, etag)
+        )
+
+    @tool(annotations=_MODIFY)
+    async def delete_contact(address_book: str, uid: str, etag: str) -> dict[str, Any]:
+        """Permanently delete a contact (DELETE with If-Match).
+
+        WARNING: this is irreversible from this server's point of view.
+        Group cards (KIND:group) are read-only and refused.
+
+        Args:
+            address_book: Address book id from list_address_books.
+            uid: The contact's UID.
+            etag: The contact's CURRENT ETag - mandatory; on mismatch
+                Nextcloud answers 412 and nothing is deleted.
+
+        Returns:
+            A dict with keys: address_book, uid, href, deleted (true).
+        """
+        return await _call_webdav(carddav_svc.delete_contact(address_book, uid, etag))
 
     return mcp
 

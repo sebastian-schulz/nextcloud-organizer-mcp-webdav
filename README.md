@@ -62,9 +62,11 @@ What Claude wrote shows up in the normal Nextcloud apps, immediately:
 - **Calendars and events** (VEVENT): recurring events, attendees and RSVP, free/busy, sharing, ICS import/export, birthdays, batch operations, trash bin.
 - **Timeboxing**: turn a task into a calendar block and keep both linked.
 - **Notes**: create, search, append, replace a passage or a single Markdown section.
+- **Files** (WebDAV): list/read/write/mkdir/move files and folders, with optional ETag locking.
+- **Contacts** (CardDAV): list/search/read address books and contacts, create/update/delete contacts with If-Match/ETag locking; group cards are read-only.
 - **Combined day agenda**: events and due tasks together.
 - **Safe by default**: OAuth 2.1 with a password consent page, `https://` enforced for Nextcloud, clean error messages instead of stack traces.
-- **51 tools** in total, documented in the [tool reference](docs/tools.md).
+- **63 tools** in total, documented in the [tool reference](docs/tools.md).
 
 ## Compatibility
 

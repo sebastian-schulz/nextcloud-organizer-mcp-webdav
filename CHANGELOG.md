@@ -7,6 +7,22 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+
+- **Contacts module (CardDAV)**: seven new tools - `list_address_books`,
+  `list_contacts`, `get_contact`, `search_contacts`, `create_contact`,
+  `update_contact`, `delete_contact`. The address-book home is discovered via
+  `addressbook-home-set` on the principal (`NEXTCLOUD_CARDDAV_URL` as an
+  optional override). Writes are optimistically locked (`If-None-Match: *` on
+  create, mandatory `If-Match`/ETag on update/delete, 412 on conflict), vCards
+  are written as vCard 3.0 with a generated UID, and `update_contact` preserves
+  every property it was not asked to change byte-identically. Group cards
+  (`KIND:group` / `X-ADDRESSBOOKSERVER-KIND:group`) are read-only.
+- **Files module (WebDAV)**: `list_files`, `get_file`, `put_file` (optional
+  `if_match` ETag locking), `create_folder`, `move_file`. Deliberately no
+  delete (use the web UI / trash bin). `NEXTCLOUD_WEBDAV_URL` as an optional
+  endpoint override.
+
 ## [0.2.2] - 2026-11-11
 
 ### Security

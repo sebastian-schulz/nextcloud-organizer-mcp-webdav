@@ -1915,6 +1915,98 @@ destination (412, nothing is moved).
 {"source": "a.md", "destination": "Dokumente/b.md", "etag": "eee"}
 ```
 
+---
+
+## Contacts (CardDAV)
+
+Nextcloud's address books (`remote.php/dav/addressbooks/users/<user>/…`), over
+CardDAV. The address-book home is discovered per `addressbook-home-set` on the
+user's principal (override with `NEXTCLOUD_CARDDAV_URL` if ever needed).
+Seven operations; unlike the files module, `delete_contact` exists on purpose
+(orphan cleanup) and always requires the current ETag.
+
+Conventions:
+
+- `address_book` is the book **id** from `list_address_books` (e.g. `contacts`).
+  Books whose id starts with `z-` are system/app-generated (e.g. "Zuletzt
+  kontaktiert") and flagged `generated: true`; `search_contacts` skips them
+  by default.
+- Writes are optimistically locked: `create_contact` PUTs with
+  `If-None-Match: *`; `update_contact`/`delete_contact` require `etag` and PUT/DELETE
+  with `If-Match` (412 on conflict — re-fetch the contact and retry).
+- `update_contact` is a read-modify-write: only the fields you name change; every
+  other property of the stored vCard (unknown `X-` properties, `PHOTO`, folding)
+  is preserved byte-identically. The `UID` can never be changed.
+- Group cards (`KIND:group` / `X-ADDRESSBOOKSERVER-KIND:group`) are read-only: any write
+  to them is refused.
+- vCards are written as vCard 3.0 (Nextcloud's default), with a generated `UID` (uuid4)
+  and a fresh `REV`.
+
+### `list_address_books()`
+
+PROPFIND the address-book home.
+
+```json
+[{"id": "contacts", "displayname": "Kontakte", "description": null, "generated": false, "sync_token": "http://sabre.io/ns/sync/269", "url": "https://cloud.example.com/remote.php/dav/addressbooks/users/alice/contacts"}]
+```
+
+### `list_contacts(address_book, limit=50, offset=0)`
+
+One `addressbook-query` REPORT fetches href+ETag for the whole book; only the
+requested page is then read with GETs (Nextcloud serves full vCards via GET only).
+
+```json
+{"address_book": "contacts", "total": 96, "offset": 0, "limit": 50, "contacts": [{"href": "addressbooks/users/alice/contacts/86df457a-…", "etag": "ba42…", "uid": "4b45…", "fn": "Antje Krause", "emails": ["a.krause@…"], "tels": ["+49…"], "org": ["LVM"], "is_group": false}]}
+```
+
+### `get_contact(address_book, uid)`
+
+Full single contact: parsed fields plus the raw vCard.
+
+```json
+{"address_book": "contacts", "uid": "4b45…", "fn": "Antje Krause", "etag": "ba42…", "href": "…", "is_group": false, "raw_vcard": "BEGIN:VCARD\r\n…", "fields": {"fn": ["Antje Krause"], "n": [["Krause", "Antje", "", "", ""]], "email": ["a.krause@…"]}, "property_params": {"email": [{"TYPE": ["INTERNET", "WORK"]}]}}
+```
+
+### `search_contacts(query, address_book=None, limit=50)`
+
+Server-side case-insensitive "contains" (`text-match`, `i;unicode-casemap`) over
+FN, N, NICKNAME, EMAIL, TEL, ORG, NOTE. Without `address_book`, all
+non-generated books are searched.
+
+```json
+{"query": "Schulz", "count": 6, "matches": [{"address_book": "contacts", "uid": "…", "fn": "Rainer Schulz", "etag": "…", "href": "…", "emails": [], "tels": ["04231 65078"], "org": [], "is_group": false}]}
+```
+
+### `create_contact(address_book, fields=None, raw_vcard=None)`
+
+Exactly one of `fields` / `raw_vcard`. With `fields`, `fn` is required and the
+UID is generated. Field keys: `fn`, `n` (5 components), `nickname`, `emails`
+(`["a@b.c"]` or `[{"value": "…", "type": ["work"]}]`), `tels`, `org`, `title`,
+`urls`, `adr` (7-component lists), `categories`, `note`, `bday`, `rev`, and any
+`x-*` property. A field set to `null`/`[]` removes that property set (update only).
+
+```json
+{"address_book": "contacts", "uid": "0f8c…-uuid4", "href": "addressbooks/users/alice/contacts/0f8c….vcf", "etag": "49395…"}
+```
+
+### `update_contact(address_book, uid, fields, etag)`
+
+Patch only the named fields, PUT with `If-Match: <etag>` (412 on mismatch).
+`REV` is bumped automatically unless given.
+
+```json
+{"address_book": "contacts", "uid": "4b45…", "href": "…", "etag": "79bb…", "changed_fields": ["fn", "categories"]}
+```
+
+### `delete_contact(address_book, uid, etag)`
+
+DELETE with `If-Match: <etag>` (mandatory). Irreversible from this server's
+point of view.
+
+```json
+{"address_book": "contacts", "uid": "4b45…", "href": "…", "deleted": true}
+```
+
 ## Errors
 
 All failures come back as short, single-line MCP tool errors, for example:

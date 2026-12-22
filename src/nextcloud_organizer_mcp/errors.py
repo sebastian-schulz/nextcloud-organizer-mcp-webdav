@@ -106,6 +106,35 @@ class InvalidPathError(TaskMcpError):
     """Raised when a WebDAV path is malformed (e.g. contains '..' segments)."""
 
 
+class AddressBookNotFoundError(TaskMcpError):
+    """Raised when the requested CardDAV address book does not exist (404)."""
+
+
+class ContactNotFoundError(TaskMcpError):
+    """Raised when no contact with the requested UID exists in the address book."""
+
+
+class ContactAlreadyExistsError(TaskMcpError):
+    """Raised when creating a contact whose href already exists (412 on
+    If-None-Match: *)."""
+
+
+class ContactConflictError(TaskMcpError):
+    """Raised on a 412 Precondition Failed - an If-Match/ETag precondition on
+    update_contact/delete_contact did not match, so the write was rejected.
+    Re-fetch the contact's current ETag and retry."""
+
+
+class InvalidContactDataError(TaskMcpError):
+    """Raised when vCard data is unparseable, or a contact tool call is
+    missing/invalid data (unknown field, missing fn/etag, UID change, ...)."""
+
+
+class GroupCardReadOnlyError(TaskMcpError):
+    """Raised when a write targets a contact-group card (KIND:group /
+    X-ADDRESSBOOKSERVER-KIND:group). Groups are read-only via this module."""
+
+
 class NoteNotFoundError(TaskMcpError):
     """Raised when the requested note id does not exist."""
 
