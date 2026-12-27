@@ -114,6 +114,96 @@ def test_list_files_root_and_umlaut_encoding() -> None:
     )
 
 
+# Single-response multistatus bodies for depth=0 tests: the requested entry
+# itself, with full props (file) resp. collection type (folder).
+_PROPFIND_SELF_FILE_XML = (
+    '<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response>'
+    "<d:href>/remote.php/dav/files/u/Dokumente/notiz.md</d:href>"
+    "<d:propstat><d:prop>"
+    "<d:resourcetype/>"
+    '<d:getetag>"ccc"</d:getetag>'
+    "<d:getcontentlength>42</d:getcontentlength>"
+    "<d:getcontenttype>text/markdown</d:getcontenttype>"
+    "<d:getlastmodified>Tue, 02 Dec 2026 11:00:00 GMT</d:getlastmodified>"
+    "</d:prop></d:propstat>"
+    "</d:response></d:multistatus>"
+)
+_PROPFIND_SELF_FOLDER_XML = (
+    '<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response>'
+    "<d:href>/remote.php/dav/files/u/Dokumente/</d:href>"
+    "<d:propstat><d:prop>"
+    "<d:resourcetype><d:collection/></d:resourcetype>"
+    '<d:getetag>"aaa"</d:getetag>'
+    "</d:prop></d:propstat>"
+    "</d:response></d:multistatus>"
+)
+_PROPFIND_SELF_ROOT_XML = (
+    '<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response>'
+    "<d:href>/remote.php/dav/files/u/</d:href>"
+    "<d:propstat><d:prop>"
+    "<d:resourcetype><d:collection/></d:resourcetype>"
+    '<d:getetag>"root1"</d:getetag>'
+    "</d:prop></d:propstat>"
+    "</d:response></d:multistatus>"
+)
+
+
+def test_list_files_depth0_returns_the_file_itself() -> None:
+    """depth=0 must describe the requested file itself (documented behavior)."""
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(207, text=_PROPFIND_SELF_FILE_XML)
+
+    entries = _run(_service(handler).list_files("Dokumente/notiz.md", depth=0))
+    assert seen[0].headers["Depth"] == "0"
+    assert len(entries) == 1
+    e = entries[0]
+    assert e["path"] == "Dokumente/notiz.md"
+    assert e["name"] == "notiz.md"
+    assert e["is_folder"] is False
+    assert e["size"] == 42
+    assert e["etag"] == "ccc"
+    assert e["mime_type"] == "text/markdown"
+    assert e["modified"] == "Tue, 02 Dec 2026 11:00:00 GMT"
+
+
+def test_list_files_depth0_returns_the_folder_itself() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(207, text=_PROPFIND_SELF_FOLDER_XML)
+
+    entries = _run(_service(handler).list_files("Dokumente", depth=0))
+    assert len(entries) == 1
+    assert entries[0]["path"] == "Dokumente"
+    assert entries[0]["name"] == "Dokumente"
+    assert entries[0]["is_folder"] is True
+    assert entries[0]["size"] is None
+    assert entries[0]["etag"] == "aaa"
+
+
+def test_list_files_depth0_root_describes_the_root() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(207, text=_PROPFIND_SELF_ROOT_XML)
+
+    entries = _run(_service(handler).list_files("", depth=0))
+    assert len(entries) == 1
+    assert entries[0]["path"] == ""
+    assert entries[0]["is_folder"] is True
+    assert entries[0]["etag"] == "root1"
+
+
+def test_list_files_depth1_still_skips_the_folder_itself() -> None:
+    """Regression: depth=1 lists children only; the self-entry stays skipped."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(207, text=_PROPFIND_XML)
+
+    entries = _run(_service(handler).list_files("Dokumente", depth=1))
+    assert [e["name"] for e in entries] == ["neu", "notiz.md"]
+    assert all(e["path"] != "Dokumente" for e in entries)
+
+
 def test_path_validation_rejects_dotdot() -> None:
     svc = _service(lambda request: httpx.Response(207, text=_PROPFIND_XML))
     with pytest.raises(InvalidPathError):

@@ -1864,8 +1864,11 @@ root, `"Dokumente/notiz.md"` a file. `..` segments are rejected.
 
 ### `list_files(path="", depth=1)`
 
-PROPFIND a folder. `depth=1` (default) lists its direct children; `depth=0`
-describes the entry itself (works for a single file too).
+PROPFIND a folder. `depth=1` (default) lists its direct children (the folder
+itself is not included; on a single file this returns an empty list — files
+have no children). `depth=0` returns a one-element list describing the entry
+itself — works for files and folders alike; use it for a single file's
+metadata (size, etag, mime_type).
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|

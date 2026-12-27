@@ -7,6 +7,15 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Fixed
+
+- `list_files` with `depth=0` now returns a one-element list describing the
+  requested entry itself (file or folder), matching the documented behavior.
+  Previously the self-entry was always skipped by the PROPFIND parser, so
+  `depth=0` — and any `list_files` call on a single file — returned an empty
+  list. `depth=1` is unchanged (direct children only; on a single file an
+  empty list, since files have no children).
+
 ### Added
 
 - **`put_file_binary`** (Files module): binary upload with the content

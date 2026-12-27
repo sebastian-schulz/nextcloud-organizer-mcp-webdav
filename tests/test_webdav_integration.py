@@ -233,3 +233,42 @@ def test_webdav_binary_put_roundtrip_and_locking() -> None:
             await _cleanup(svc)
 
     run_async(scenario())
+
+
+def test_webdav_list_files_depth0_describes_the_entry_itself() -> None:
+    """depth=0 returns the entry itself (file and folder); depth=1 on a single
+    file returns [] (files have no children); depth=1 on a folder lists
+    children only. Runs against live NC after the fix is deployed."""
+
+    async def scenario() -> None:
+        svc = _make_service()
+        try:
+            try:
+                await svc.create_folder(TEST_ROOT)
+            except FileAlreadyExistsError:
+                pass
+            await svc.put_file(f"{TEST_ROOT}/depth.md", "depth\n")
+
+            folder = await svc.list_files(TEST_ROOT, depth=0)
+            assert len(folder) == 1
+            assert folder[0]["path"] == TEST_ROOT
+            assert folder[0]["is_folder"] is True
+
+            file_entry = await svc.list_files(f"{TEST_ROOT}/depth.md", depth=0)
+            assert len(file_entry) == 1
+            assert file_entry[0]["path"] == f"{TEST_ROOT}/depth.md"
+            assert file_entry[0]["is_folder"] is False
+            assert file_entry[0]["size"] == len("depth\n")
+            assert file_entry[0]["etag"]
+
+            # depth=1 on a single file: no children -> empty list
+            assert await svc.list_files(f"{TEST_ROOT}/depth.md", depth=1) == []
+
+            # depth=1 on the folder: children only, self-entry stays skipped
+            children = await svc.list_files(TEST_ROOT, depth=1)
+            assert "depth.md" in [e["name"] for e in children]
+            assert all(e["path"] != TEST_ROOT for e in children)
+        finally:
+            await _cleanup(svc)
+
+    run_async(scenario())

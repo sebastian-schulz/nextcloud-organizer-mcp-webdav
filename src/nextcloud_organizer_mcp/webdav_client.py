@@ -140,12 +140,15 @@ def _decode_href(href: str, base: str) -> str:
     return unquote(raw).strip("/")
 
 
-def _parse_propfind(xml_text: str, base: str, requested: str) -> list[dict[str, Any]]:
+def _parse_propfind(
+    xml_text: str, base: str, requested: str, include_self: bool = False
+) -> list[dict[str, Any]]:
     """Parse a PROPFIND multistatus body into a list of entry dicts.
 
-    The first response describes the requested collection itself and is
-    skipped; every other response becomes one entry with keys: path, name,
-    is_folder, size, modified, etag, mime_type.
+    Every response becomes one entry with keys: path, name, is_folder, size,
+    modified, etag, mime_type. The response describing the requested resource
+    itself is skipped unless include_self is set - depth=1 semantics list only
+    the children, depth=0 semantics describe the entry itself.
     """
     root = etree.fromstring(xml_text.encode("utf-8"))
     entries: list[dict[str, Any]] = []
@@ -154,8 +157,8 @@ def _parse_propfind(xml_text: str, base: str, requested: str) -> list[dict[str, 
         if href_el is None or not href_el.text:
             continue
         rel = _decode_href(href_el.text, base)
-        if rel == requested:
-            continue  # the collection itself, not a child
+        if rel == requested and not include_self:
+            continue  # the requested resource itself, not a child
         prop = resp.find(f"{{{_DAV}}}propstat/{{{_DAV}}}prop")
         if prop is None:
             continue
@@ -260,7 +263,13 @@ class WebDavService:
         return response
 
     async def list_files(self, path: str = "", depth: int = 1) -> list[dict[str, Any]]:
-        """PROPFIND a folder (depth 1) or a single file (depth 0)."""
+        """PROPFIND a folder's children (depth 1) or the entry itself (depth 0).
+
+        depth=1 lists the direct children; the requested folder itself is not
+        included, and on a single file the result is empty (files have no
+        children). depth=0 returns a one-element list describing the requested
+        file or folder itself.
+        """
         rel = _validate_path(path)
         if depth not in (0, 1):
             raise InvalidPathError("depth must be 0 (the entry itself) or 1 (its children).")
@@ -270,7 +279,7 @@ class WebDavService:
             content=_PROPFIND_BODY.encode("utf-8"),
             headers={"Depth": str(depth), "Content-Type": "application/xml; charset=utf-8"},
         )
-        return _parse_propfind(response.text, self._base, rel)
+        return _parse_propfind(response.text, self._base, rel, include_self=(depth == 0))
 
     async def _is_folder(self, rel: str) -> bool:
         """PROPFIND Depth 0 and check resourcetype - a GET on a collection

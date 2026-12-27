@@ -2235,8 +2235,10 @@ def build_server(
             path: Server-relative path ("" or "/" for the files root), e.g.
                 ".Kollektive/Familie Dr. Schulz/IT" for a Collectives folder.
                 A leading slash is fine and stripped.
-            depth: 1 (default) lists the folder's direct children; 0 describes
-                the entry itself and also works for a single file.
+            depth: 1 (default) lists the folder's direct children (the folder
+                itself is not included; on a single file this returns an empty
+                list - files have no children); 0 returns a one-element list
+                describing the entry itself - works for files and folders.
 
         Returns:
             A list of entry dicts with keys: path (server-relative), name,
