@@ -2278,6 +2278,52 @@ def build_server(
         """
         return await _call_webdav(webdav_svc.put_file(path, content, if_match=if_match))
 
+    @tool(annotations=_MODIFY)
+    async def put_file_binary(
+        path: str,
+        content_base64: str,
+        content_type: str = "application/octet-stream",
+        if_match: str | None = None,
+        expected_sha256: str | None = None,
+    ) -> dict[str, Any]:
+        """Create or overwrite a binary file in Nextcloud over WebDAV (PUT).
+
+        Use this for PDFs, images, Office documents etc. that cannot travel
+        as UTF-8 text; put_file remains the tool for text. The content is
+        transported as base64 and decoded server-side. Every validation
+        (strict base64, 10 MB decoded-size limit, optional SHA-256) runs
+        BEFORE the PUT, so a rejected call never writes anything.
+
+        Args:
+            path: Server-relative file path, e.g. "Documents/rechnung.pdf".
+            content_base64: Full file content, base64-encoded (strict
+                alphabet, correct padding). Decoded content over 10 MB is
+                refused before anything is written.
+            content_type: MIME type sent as the PUT Content-Type header,
+                e.g. "application/pdf". Defaults to
+                "application/octet-stream".
+            if_match: Optional ETag from a previous list_files/get_file of
+                this path. When given, the write only happens if the file is
+                still at that ETag (optimistic locking); otherwise Nextcloud
+                answers 412 and nothing is written.
+            expected_sha256: Optional SHA-256 hex digest of the decoded
+                content. When given, the decoded bytes are checked against
+                it BEFORE the PUT; on mismatch nothing is written.
+
+        Returns:
+            A dict with keys: path, size (decoded bytes written), etag (the
+            new ETag), sha256 (hex digest of the written bytes), mime_type.
+        """
+        return await _call_webdav(
+            webdav_svc.put_file_binary(
+                path,
+                content_base64,
+                content_type=content_type,
+                if_match=if_match,
+                expected_sha256=expected_sha256,
+            )
+        )
+
     @tool(annotations=_ADD)
     async def create_folder(path: str) -> dict[str, str]:
         """Create a folder in Nextcloud over WebDAV (MKCOL).

@@ -1855,7 +1855,7 @@ the parser's detail message.
 
 Nextcloud's file tree (`remote.php/dav/files/<user>/`), over plain WebDAV —
 this is also how Collectives are reached (they are ordinary Markdown files
-under `.Kollektive/…`). Five operations only; there is deliberately **no
+under `.Kollektive/…`). Six operations; there is deliberately **no
 `delete_file`** (delete via the web UI or a full WebDAV client, which moves
 things to the trash bin).
 
@@ -1897,6 +1897,27 @@ answers 412 and nothing is written.
 ```json
 {"path": "Dokumente/notiz.md", "size": 3, "etag": "ddd"}
 ```
+
+### `put_file_binary(path, content_base64, content_type="application/octet-stream", if_match=None, expected_sha256=None)`
+
+PUT (create or overwrite) a **binary** file — use this for PDFs, images and
+Office documents; `put_file` remains the tool for UTF-8 text. `content_base64`
+is the full file content, base64-encoded (strict alphabet, correct padding).
+Every check runs **before** the PUT, so a rejected call never writes anything:
+
+- decoded content over **10 MB** is refused (matches the mail module's
+  `get_attachment` limit; `get_file` read-back stays capped at 5 MB, so
+  round-trip checks need smaller files),
+- `expected_sha256` (hex digest of the decoded bytes, case-insensitive) is
+  verified before writing — on mismatch nothing is written,
+- `if_match` works like on `put_file` (412 on conflict, nothing written),
+- `content_type` is sent as the PUT Content-Type header (single line only).
+
+```json
+{"path": "Dokumente/rechnung.pdf", "size": 248131, "etag": "abc123", "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "mime_type": "application/pdf"}
+```
+
+**Native file handoff (future):** Binary content is currently transported as base64 and decoded by the Vibe client into a temporary session file for document or image processing. Direct delivery as a native Vibe upload depends on future Mistral custom-connector API support and is out of scope for this module.
 
 ### `create_folder(path)`
 

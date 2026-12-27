@@ -5,15 +5,18 @@ on the files tree has nothing to do with the `caldav` library's VTODO/VEVENT
 parsing or its blocking-call/worker-thread handling. Like notes_client.py,
 `WebDavService` talks to Nextcloud directly over `httpx`, natively async.
 
-Scope (project decision 17.12.2026): five operations - list, get, put, mkdir,
-move. Deliberately **no delete** (deletion convention: trashbin via the web UI
-or a full WebDAV client), and `put_file` supports optional If-Match/ETag
-optimistic locking (412 on conflict).
+Scope (project decision 17.12.2026, extended 27.12.2026): six operations -
+list, get, put (UTF-8 text), put_binary (base64), mkdir, move. Deliberately
+**no delete** (deletion convention: trashbin via the web UI or a full WebDAV
+client), and the put tools support optional If-Match/ETag optimistic locking
+(412 on conflict).
 """
 
 from __future__ import annotations
 
 import base64
+import binascii
+import hashlib
 import logging
 from typing import Any
 from urllib.parse import quote, unquote, urlparse
@@ -27,6 +30,7 @@ from .errors import (
     FileAlreadyExistsError,
     FileConflictError,
     FileNotFoundError,
+    InvalidFileContentError,
     InvalidPathError,
     TaskMcpError,
 )
@@ -56,6 +60,13 @@ _PROPFIND_TYPE_BODY = (
 #: result would blow up client context windows.
 _MAX_GET_BYTES = 5 * 1024 * 1024
 
+#: Cap on a single put_file_binary upload, in DECODED bytes. Matches the mail
+#: module's get_attachment limit (10 MB) so every attachment that can be read
+#: can also be stored; get_file's read-back cap stays 5 MB, so round-trip
+#: checks must use smaller files. The decoded size is estimated from the
+#: base64 length first, so an oversized payload is rejected before decoding.
+_MAX_PUT_BINARY_BYTES = 10 * 1024 * 1024
+
 
 def _clean_etag(raw: str | None) -> str | None:
     """Normalize an ETag for comparisons and If-Match headers.
@@ -71,6 +82,28 @@ def _clean_etag(raw: str | None) -> str | None:
     if etag.endswith("-gzip"):
         etag = etag[: -len("-gzip")]
     return etag or None
+
+
+def _estimated_decoded_size(content_base64: str) -> int:
+    """Decoded-size estimate from the base64 length, used as a cheap early
+    reject before decoding. Exact for well-formed input (length a multiple
+    of 4, '=' padding only at the end); malformed input is caught by the
+    strict decode afterwards anyway."""
+    padding = len(content_base64) - len(content_base64.rstrip("="))
+    return max(0, (len(content_base64) * 3) // 4 - padding)
+
+
+def _decode_base64_strict(content_base64: str) -> bytes:
+    """Decode base64 strictly - anything outside the alphabet or with bad
+    padding is rejected. Raises InvalidFileContentError (not binascii.Error)
+    so tool callers never see library internals."""
+    try:
+        return base64.b64decode(content_base64, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise InvalidFileContentError(
+            "content_base64 is not valid base64 (strict alphabet, correct padding) - "
+            "nothing was written."
+        ) from exc
 
 
 def _validate_path(path: str) -> str:
@@ -307,6 +340,59 @@ class WebDavService:
             "path": rel,
             "size": len(body),
             "etag": _clean_etag(response.headers.get("etag")),
+        }
+
+    async def put_file_binary(
+        self,
+        path: str,
+        content_base64: str,
+        content_type: str = "application/octet-stream",
+        if_match: str | None = None,
+        expected_sha256: str | None = None,
+    ) -> dict[str, Any]:
+        """PUT (create or overwrite) a binary file; content travels as base64.
+
+        Every validation (strict base64, size limit, optional SHA-256) runs
+        BEFORE the PUT, so a rejected call never touches the server. Pass
+        if_match=<etag from a previous list_files/get_file> for optimistic
+        locking (412 on conflict, nothing written) and expected_sha256 to
+        verify the decoded bytes against the source's hash before writing.
+        """
+        rel = _validate_path(path)
+        if not rel:
+            raise InvalidPathError("put_file_binary needs a file path, not the root folder.")
+        if not content_type or any(c in content_type for c in "\r\n"):
+            raise InvalidFileContentError(
+                "content_type must be a single-line MIME type - nothing was written."
+            )
+        if _estimated_decoded_size(content_base64) > _MAX_PUT_BINARY_BYTES:
+            raise InvalidFileContentError(
+                f"Content is over the {_MAX_PUT_BINARY_BYTES}-byte limit for "
+                "put_file_binary - nothing was written."
+            )
+        body = _decode_base64_strict(content_base64)
+        if len(body) > _MAX_PUT_BINARY_BYTES:
+            raise InvalidFileContentError(
+                f"Decoded content is {len(body)} bytes, over the "
+                f"{_MAX_PUT_BINARY_BYTES}-byte limit for put_file_binary - nothing was written."
+            )
+        digest = hashlib.sha256(body).hexdigest()
+        expected = (expected_sha256 or "").strip().lower() or None
+        if expected is not None and digest != expected:
+            raise InvalidFileContentError(
+                f"SHA-256 mismatch: expected {expected}, decoded content hashes to "
+                f"{digest} - nothing was written. Re-fetch the source and retry."
+            )
+        headers = {"Content-Type": content_type}
+        if if_match:
+            headers["If-Match"] = f'"{_clean_etag(if_match)}"'
+        response = await self._request("PUT", rel, content=body, headers=headers)
+        return {
+            "path": rel,
+            "size": len(body),
+            "etag": _clean_etag(response.headers.get("etag")),
+            "sha256": digest,
+            "mime_type": content_type,
         }
 
     async def create_folder(self, path: str) -> dict[str, str]:

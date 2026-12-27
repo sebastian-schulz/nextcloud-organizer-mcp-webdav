@@ -9,6 +9,12 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- **`put_file_binary`** (Files module): binary upload with the content
+  transported as base64 - strict decoding, a 10 MB decoded-size limit, an
+  optional `expected_sha256` integrity check and the same optional
+  `if_match` ETag locking as `put_file`. All validation runs before the PUT,
+  so rejected calls never write; returns `path`, `size`, `etag`, `sha256`
+  and `mime_type`. Brings the tool count to 64.
 - **Contacts module (CardDAV)**: seven new tools - `list_address_books`,
   `list_contacts`, `get_contact`, `search_contacts`, `create_contact`,
   `update_contact`, `delete_contact`. The address-book home is discovered via

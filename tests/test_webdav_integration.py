@@ -16,6 +16,8 @@ so nothing is lost irrecoverably.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import os
 
 import pytest
@@ -25,6 +27,7 @@ from nextcloud_organizer_mcp.errors import (
     FileAlreadyExistsError,
     FileConflictError,
     FileNotFoundError,
+    InvalidFileContentError,
     InvalidPathError,
 )
 from nextcloud_organizer_mcp.webdav_client import WebDavService
@@ -161,5 +164,72 @@ def test_webdav_path_validation_is_local() -> None:
                 await svc.list_files("../other-user")
         finally:
             await svc.aclose()
+
+    run_async(scenario())
+
+
+def test_webdav_binary_put_roundtrip_and_locking() -> None:
+    """put_file_binary against live NC: byte-identical read-back, SHA-256
+    precheck, If-Match locking, and textual put_file regression.
+
+    Payload stays well under the 5 MB get_file read-back cap. Running this
+    writes to INTEGRATION_TEST_WEBDAV_PATH only and needs RUN_INTEGRATION_TESTS=1
+    plus explicit approval (server-setup AGENTS.md rule 8); teardown DELETEs
+    the test root into the Nextcloud trashbin, recoverable.
+    """
+
+    async def scenario() -> None:
+        svc = _make_service()
+        try:
+            try:
+                await svc.create_folder(TEST_ROOT)
+            except FileAlreadyExistsError:
+                pass
+
+            # deterministic 64 KiB binary payload incl. NUL and 0xff
+            payload = bytes(range(256)) * 256
+            digest = hashlib.sha256(payload).hexdigest()
+            b64 = base64.b64encode(payload).decode("ascii")
+            target = f"{TEST_ROOT}/binary.bin"
+
+            put = await svc.put_file_binary(
+                target,
+                b64,
+                content_type="application/octet-stream",
+                expected_sha256=digest,
+            )
+            assert put["size"] == len(payload)
+            assert put["sha256"] == digest
+            assert put["etag"]
+
+            # byte-identical read-back via get_file (base64) + hash compare
+            got = await svc.get_file(target)
+            assert got["encoding"] == "base64"
+            read_back = base64.b64decode(got["content"])
+            assert read_back == payload
+            assert hashlib.sha256(read_back).hexdigest() == digest
+
+            # If-Match with the fresh ETag succeeds
+            await svc.put_file_binary(target, b64, if_match=put["etag"])
+
+            # stale ETag -> 412, content unchanged
+            with pytest.raises(FileConflictError):
+                await svc.put_file_binary(target, b64, if_match="stale-etag")
+            assert base64.b64decode((await svc.get_file(target))["content"]) == payload
+
+            # SHA-256 mismatch -> rejected before any write, content unchanged
+            with pytest.raises(InvalidFileContentError):
+                await svc.put_file_binary(target, b64, expected_sha256="0" * 64)
+            assert base64.b64decode((await svc.get_file(target))["content"]) == payload
+
+            # invalid base64 -> rejected before any write
+            with pytest.raises(InvalidFileContentError):
+                await svc.put_file_binary(target, "!!!invalid!!!")
+
+            # regression: the textual put_file still works next to the binary tool
+            await svc.put_file(f"{TEST_ROOT}/text.md", "# text\n")
+            assert (await svc.get_file(f"{TEST_ROOT}/text.md"))["content"] == "# text\n"
+        finally:
+            await _cleanup(svc)
 
     run_async(scenario())

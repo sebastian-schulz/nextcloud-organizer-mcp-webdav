@@ -7,17 +7,21 @@ how test_notes_client.py mocks the Notes REST API.
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 from collections.abc import Callable
 from typing import Any
 
 import httpx
 import pytest
 
+from nextcloud_organizer_mcp import webdav_client
 from nextcloud_organizer_mcp.errors import (
     AuthenticationFailedError,
     FileAlreadyExistsError,
     FileConflictError,
     FileNotFoundError,
+    InvalidFileContentError,
     InvalidPathError,
     TaskMcpError,
 )
@@ -295,3 +299,118 @@ def test_etag_gzip_suffix_is_stripped() -> None:
     assert [m for m in (r.method for r in seen)] == ["PROPFIND", "GET", "PUT"]
     assert seen[-1].headers["If-Match"] == '"abc"'
     assert result["etag"] == "def"
+
+
+def test_put_file_binary_roundtrip_bytes_headers_and_result() -> None:
+    """Binary payload incl. NUL and 0xff must reach the PUT byte-identical."""
+    payload = bytes(range(256)) + b"\x00\xff\xfe binary \x00"
+    digest = hashlib.sha256(payload).hexdigest()
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        assert request.method == "PUT"
+        return httpx.Response(201, headers={"ETag": '"bin1"'})
+
+    svc = _service(handler)
+    result = _run(
+        svc.put_file_binary(
+            "Dokumente/rechnung.pdf",
+            base64.b64encode(payload).decode("ascii"),
+            content_type="application/pdf",
+            expected_sha256=digest.upper(),  # case-insensitive compare
+        )
+    )
+    assert seen[0].content == payload
+    assert seen[0].headers["Content-Type"] == "application/pdf"
+    assert result == {
+        "path": "Dokumente/rechnung.pdf",
+        "size": len(payload),
+        "etag": "bin1",
+        "sha256": digest,
+        "mime_type": "application/pdf",
+    }
+
+
+def test_put_file_binary_default_content_type() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(201, headers={"ETag": '"bin2"'})
+
+    result = _run(_service(handler).put_file_binary("a.bin", base64.b64encode(b"x").decode()))
+    assert seen[0].headers["Content-Type"] == "application/octet-stream"
+    assert result["mime_type"] == "application/octet-stream"
+    assert result["sha256"] == hashlib.sha256(b"x").hexdigest()
+
+
+def test_put_file_binary_rejects_invalid_base64_without_put() -> None:
+    seen: list[httpx.Request] = []
+    svc = _service(lambda request: seen.append(request) or httpx.Response(201))
+    with pytest.raises(InvalidFileContentError, match="base64"):
+        _run(svc.put_file_binary("a.bin", "nicht!!base64%%"))
+    with pytest.raises(InvalidFileContentError, match="base64"):
+        _run(svc.put_file_binary("a.bin", "QUJDRA"))  # bad padding
+    with pytest.raises(InvalidFileContentError, match="base64"):
+        _run(svc.put_file_binary("a.bin", "QU JD"))  # whitespace inside
+    assert seen == []  # no request ever reached the server
+
+
+def test_put_file_binary_sha256_mismatch_without_put() -> None:
+    seen: list[httpx.Request] = []
+    svc = _service(lambda request: seen.append(request) or httpx.Response(201))
+    with pytest.raises(InvalidFileContentError, match="SHA-256 mismatch"):
+        _run(
+            svc.put_file_binary(
+                "a.bin",
+                base64.b64encode(b"original bytes").decode("ascii"),
+                expected_sha256="0" * 64,
+            )
+        )
+    assert seen == []
+
+
+def test_put_file_binary_size_limit_without_put(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(webdav_client, "_MAX_PUT_BINARY_BYTES", 8)
+    seen: list[httpx.Request] = []
+    svc = _service(lambda request: seen.append(request) or httpx.Response(201))
+    # 9 bytes: the base64-length estimate already exceeds the limit, so the
+    # payload is rejected before decoding
+    with pytest.raises(InvalidFileContentError, match="limit"):
+        _run(svc.put_file_binary("a.bin", base64.b64encode(b"123456789").decode("ascii")))
+    assert seen == []
+    # exactly at the limit passes (estimate must not over-reject padding)
+    result = _run(svc.put_file_binary("a.bin", base64.b64encode(b"12345678").decode("ascii")))
+    assert result["size"] == 8
+    assert len(seen) == 1
+
+
+def test_put_file_binary_if_match_and_conflict() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.headers.get("If-Match") == '"stale"':
+            return httpx.Response(412)
+        return httpx.Response(201, headers={"ETag": '"new"'})
+
+    svc = _service(handler)
+    b64 = base64.b64encode(b"data").decode("ascii")
+    result = _run(svc.put_file_binary("a.bin", b64, if_match='"abc-gzip"'))
+    assert seen[0].headers["If-Match"] == '"abc"'  # gzip suffix stripped
+    assert result["etag"] == "new"
+    with pytest.raises(FileConflictError):
+        _run(svc.put_file_binary("a.bin", b64, if_match="stale"))
+
+
+def test_put_file_binary_rejects_bad_content_type_and_paths() -> None:
+    seen: list[httpx.Request] = []
+    svc = _service(lambda request: seen.append(request) or httpx.Response(201))
+    with pytest.raises(InvalidFileContentError, match="content_type"):
+        _run(svc.put_file_binary("a.bin", "QUJD", content_type="text/plain\r\nX-Evil: 1"))
+    with pytest.raises(InvalidPathError):
+        _run(svc.put_file_binary("", "QUJD"))
+    with pytest.raises(InvalidPathError):
+        _run(svc.put_file_binary("../escape.bin", "QUJD"))
+    assert seen == []

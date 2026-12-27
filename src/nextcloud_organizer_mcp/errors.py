@@ -106,6 +106,13 @@ class InvalidPathError(TaskMcpError):
     """Raised when a WebDAV path is malformed (e.g. contains '..' segments)."""
 
 
+class InvalidFileContentError(TaskMcpError):
+    """Raised when put_file_binary content fails validation BEFORE any write:
+    undecodable base64, decoded size over the limit, a SHA-256 mismatch, or a
+    malformed content_type. The server was never contacted, so nothing was
+    written."""
+
+
 class AddressBookNotFoundError(TaskMcpError):
     """Raised when the requested CardDAV address book does not exist (404)."""
 
